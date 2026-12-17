@@ -1,1 +1,170 @@
+from datetime import datetime, timedelta
+import pandas as pd
+import requests
+import streamlit as st
 
+st.set_page_config(
+    page_title="LicitationRadar — Compras.gov.br",
+    page_icon="📱",
+    layout="wide"
+)
+
+# Lê as credenciais privadas configuradas nos Secrets do Streamlit Cloud
+SUPABASE_URL = st.secrets.get("SUPABASE_URL", "").rstrip("/")
+SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
+
+def supabase_headers():
+    return {
+        "apikey": SUPABASE_KEY,
+        "Authorization": f"Bearer {SUPABASE_KEY}",
+        "Content-Type": "application/json",
+        "Prefer": "resolution=merge-duplicates"
+    }
+
+def obter_fila_supabase():
+    if not SUPABASE_URL or not SUPABASE_KEY:
+        return {}
+    try:
+        r = requests.get(
+            f"{SUPABASE_URL}/rest/v1/fila_editais?select=chave_proc,status_download",
+            headers=supabase_headers(),
+            timeout=10
+        )
+        if r.status_code == 200:
+            return {row["chave_proc"]: row["status_download"] for row in r.json()}
+    except Exception:
+        pass
+    return {}
+
+def enviar_para_fila(row):
+    chave_proc = f"{row['CNPJ']}_{row['Ano']}_{row['Sequencial']}"
+    payload = {
+        "chave_proc": chave_proc,
+        "cnpj": str(row["CNPJ"]),
+        "ano": str(row["Ano"]),
+        "sequencial": str(row["Sequencial"]),
+        "uasg": str(row["UASG"]),
+        "orgao": str(row["Órgão"]),
+        "modalidade": str(row["Modalidade"]),
+        "numero_ano": str(row["Nº/Ano"]),
+        "data_hora_sessao": str(row["Sessao"] or row["Abertura"] or ""),
+        "objeto": str(row["Objeto"])[:1000],
+        "status_download": "PENDENTE"
+    }
+    r = requests.post(
+        f"{SUPABASE_URL}/rest/v1/fila_editais",
+        json=payload,
+        headers=supabase_headers(),
+        timeout=15
+    )
+    return r.status_code in (200, 201)
+
+def remover_da_fila(chave_proc):
+    r = requests.delete(
+        f"{SUPABASE_URL}/rest/v1/fila_editais?chave_proc=eq.{chave_proc}",
+        headers=supabase_headers(),
+        timeout=15
+    )
+    return r.status_code in (200, 204)
+
+st.markdown("""
+<style>
+.block-container { padding-top: 1.2rem; padding-left: 1.2rem; padding-right: 1.2rem; max-width: 100%; }
+.app-card { background-color: #ffffff; color: #1f2937; border: 1px solid #e5e7eb; border-left: 5px solid #1351B4; border-radius: 10px; padding: 14px 16px; margin-bottom: 6px; box-shadow: 0 1px 3px rgba(0,0,0,0.08); }
+.app-top { display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px; flex-wrap: wrap; gap: 6px; }
+.app-mod { font-size: 0.98rem; font-weight: 700; color: #1351B4; }
+.app-badge-aberta { background-color: #dcfce7; color: #166534; padding: 3px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; }
+.app-badge-futura { background-color: #dbeafe; color: #1e40af; padding: 3px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; }
+.app-badge-srp { background-color: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 12px; font-size: 0.72rem; font-weight: 700; margin-left: 6px; }
+.app-orgao { font-size: 0.94rem; font-weight: 700; color: #111827; margin-bottom: 2px; }
+.app-uasg { font-size: 0.82rem; color: #4b5563; margin-bottom: 8px; }
+.app-objeto { font-size: 0.88rem; color: #1f2937; line-height: 1.4; margin-bottom: 10px; border-top: 1px solid #f3f4f6; padding-top: 8px; }
+.app-footer { display: flex; flex-wrap: wrap; gap: 14px; justify-content: space-between; font-size: 0.82rem; color: #1f2937; background-color: #f8fafc; padding: 8px 10px; border-radius: 6px; }
+.disputa-destaque { color: #1351B4; font-weight: 700; }
+</style>
+""", unsafe_allow_html=True)
+
+st.subheader("📱 LicitationRadar — Compras.gov.br")
+
+if not SUPABASE_URL or not SUPABASE_KEY:
+    st.warning("Configure SUPABASE_URL e SUPABASE_KEY nos Secrets do Streamlit Cloud para ativar a sincronização com o notebook.")
+
+st.sidebar.header("Filtros de Busca")
+UFS_BRASIL = ["TODAS (Brasil)", "AC", "AL", "AM", "AP", "BA", "CE", "DF", "ES", "GO", "MA", "MG", "MS", "MT", "PA", "PB", "PE", "PI", "PR", "RJ", "RN", "RO", "RR", "RS", "SC", "SE", "SP", "TO"]
+ufs_selecionadas = st.sidebar.multiselect("UF:", options=UFS_BRASIL, default=["RJ"])
+
+MODALIDADES_MAP = {"Pregão Eletrônico": 6, "Dispensa Eletrônica": 8, "Concorrência Eletrônica": 4}
+modalidades_nomes = st.sidebar.multiselect("Modalidade:", options=list(MODALIDADES_MAP.keys()), default=["Pregão Eletrônico", "Dispensa Eletrônica"])
+
+excluir_srp = st.sidebar.checkbox("🚫 Excluir Registro de Preços (SRP) — Somente Aquisição", value=True)
+dias_janela = st.sidebar.slider("Publicados nos últimos (dias):", min_value=1, max_value=30, value=5)
+max_paginas = st.sidebar.number_input("Páginas mais recentes por consulta:", min_value=1, max_value=40, value=15)
+buscar_btn = st.sidebar.button("Atualizar Oportunidades", type="primary", use_container_width=True)
+
+def processar_lista_itens(itens, hoje, resultados):
+    for item in itens:
+        usuario_origem = (item.get("usuarioNome") or "").lower()
+        link_origem = (item.get("linkSistemaOrigem") or "").lower()
+        if not ("compras.gov.br" in usuario_origem or "comprasnet" in usuario_origem or "comprasnet.gov.br" in link_origem or "cnetmobile" in link_origem):
+            continue
+        abertura_str = item.get("dataAberturaProposta") or item.get("dataPublicacaoPncp") or ""
+        encerramento_str = item.get("dataEncerramentoProposta") or ""
+        status_app = "Recebendo Propostas"
+        dt_sessao_sort = datetime.max
+        try:
+            dt_ab = datetime.fromisoformat(abertura_str[:19]) if abertura_str else None
+            dt_enc = datetime.fromisoformat(encerramento_str[:19]) if encerramento_str else None
+            if dt_enc:
+                dt_sessao_sort = dt_enc
+            if dt_enc and dt_enc < hoje:
+                status_app = "Encerrada"
+            elif dt_ab and dt_ab > hoje:
+                status_app = "Aguardando Abertura"
+        except Exception:
+            pass
+        if status_app == "Encerrada":
+            continue
+        objeto_txt = item.get("objetoCompra") or ""
+        obj_lower = objeto_txt.lower()
+        eh_srp = bool(item.get("srp")) or ("registro de preços" in obj_lower) or ("registro de precos" in obj_lower)
+        orgao = item.get("orgaoEntidade", {})
+        unidade = item.get("unidadeOrgao", {})
+        cnpj = orgao.get("cnpj", "")
+        ano = item.get("anoCompra", "")
+        seq = item.get("sequencialCompra", "")
+        resultados.append({
+            "Status": status_app, "SRP": eh_srp, "UF": unidade.get("ufSigla", ""), "Município": unidade.get("municipioNome", ""),
+            "Órgão": orgao.get("razaoSocial", ""), "Unidade": unidade.get("nomeUnidade", ""), "UASG": str(unidade.get("codigoUnidade", "")),
+            "CNPJ": str(cnpj), "Ano": str(ano), "Sequencial": str(seq), "Modalidade": item.get("modalidadeNome", ""),
+            "Nº/Ano": f"{item.get('numeroCompra', '')}/{ano}", "Objeto": objeto_txt, "Valor Estimado": float(item.get("valorTotalEstimado") or 0.0),
+            "Abertura": abertura_str, "Sessao": encerramento_str, "SortDisputa": dt_sessao_sort,
+            "Link PNCP": f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{seq}",
+        })
+
+@st.cache_data(ttl=300, show_spinner=False)
+def carregar_oportunidades(ufs, codigos_modalidade, dias, limite_paginas):
+    hoje = datetime.now()
+    url_base = "https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao"
+    data_ini = (hoje - timedelta(days=dias)).strftime("%Y%m%d")
+    data_fim = hoje.strftime("%Y%m%d")
+    headers = {"Accept": "application/json"}
+    resultados = []
+    lista_ufs = [None] if ("TODAS (Brasil)" in ufs or not ufs) else ufs
+    for uf in lista_ufs:
+        for mod in codigos_modalidade:
+            params_init = {"dataInicial": data_ini, "dataFinal": data_fim, "codigoModalidadeContratacao": mod, "pagina": 1, "tamanhoPagina": 50}
+            if uf:
+                params_init["uf"] = uf
+            try:
+                resp1 = requests.get(url_base, params=params_init, headers=headers, timeout=20)
+                if resp1.status_code == 204:
+                    continue
+                resp1.raise_for_status()
+                dados1 = resp1.json()
+            except Exception:
+                continue
+            total_pages = int(dados1.get("totalPages") or 1)
+            if total_pages == 1:
+                processar_lista_itens(dados1.get("data", []), hoje, resultados)
+            else:
+                pagina_min = max(1, total_pages - limite_paginas + 1)
