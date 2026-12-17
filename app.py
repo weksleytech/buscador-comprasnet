@@ -38,7 +38,7 @@ def obter_fila_supabase():
 def enviar_para_fila(row):
     if not SUPABASE_URL or not SUPABASE_KEY:
         return False, "SUPABASE_URL ou SUPABASE_KEY não configurados nos Secrets."
-    chave_proc = f"{row['CNPJ']}{row['Ano']}{row['Sequencial']}"
+    chave_proc = f"{row['CNPJ']}_{row['Ano']}_{row['Sequencial']}"
     payload = {
         "chave_proc": chave_proc,
         "cnpj": str(row["CNPJ"]),
@@ -63,7 +63,7 @@ def enviar_para_fila(row):
             return True, ""
         return False, f"HTTP {r.status_code}: {r.text}"
     except Exception as e:
-        return False, f"{type(e)._name_}: {str(e)}"
+        return False, f"{type(e).__name__}: {str(e)}"
 
 def remover_da_fila(chave_proc):
     r = requests.delete(
@@ -139,4 +139,141 @@ def processar_lista_itens(itens, hoje, resultados):
         ano = item.get("anoCompra", "")
         seq = item.get("sequencialCompra", "")
         resultados.append({
-            "Status":
+            "Status": status_app,
+            "SRP": eh_srp,
+            "UF": unidade.get("ufSigla", ""),
+            "Município": unidade.get("municipioNome", ""),
+            "Órgão": orgao.get("razaoSocial", ""),
+            "Unidade": unidade.get("nomeUnidade", ""),
+            "UASG": str(unidade.get("codigoUnidade", "")),
+            "CNPJ": str(cnpj),
+            "Ano": str(ano),
+            "Sequencial": str(seq),
+            "Modalidade": item.get("modalidadeNome", ""),
+            "Nº/Ano": f"{item.get('numeroCompra', '')}/{ano}",
+            "Objeto": objeto_txt,
+            "Valor Estimado": float(item.get("valorTotalEstimado") or 0.0),
+            "Abertura": abertura_str,
+            "Sessao": encerramento_str,
+            "SortDisputa": dt_sessao_sort,
+            "Link PNCP": f"https://pncp.gov.br/app/editais/{cnpj}/{ano}/{seq}",
+        })
+
+def carregar_oportunidades(ufs, codigos_modalidade, dias, limite_paginas):
+    hoje = datetime.now()
+    url_base = "https://pncp.gov.br/api/consulta/v1/contratacoes/publicacao"
+    data_ini = (hoje - timedelta(days=dias)).strftime("%Y%m%d")
+    data_fim = hoje.strftime("%Y%m%d")
+    headers = {
+        "Accept": "application/json",
+        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+    }
+    resultados = []
+    erros = []
+    total_bruto = 0
+    lista_ufs = [None] if ("TODAS (Brasil)" in ufs or not ufs) else ufs
+    for uf in lista_ufs:
+        for mod in codigos_modalidade:
+            params_init = {"dataInicial": data_ini, "dataFinal": data_fim, "codigoModalidadeContratacao": mod, "pagina": 1, "tamanhoPagina": 50}
+            if uf:
+                params_init["uf"] = uf
+            try:
+                resp1 = requests.get(url_base, params=params_init, headers=headers, timeout=25)
+                if resp1.status_code == 204:
+                    continue
+                if resp1.status_code != 200:
+                    erros.append(f"UF={uf or 'BR'} mod={mod} -> HTTP {resp1.status_code}")
+                    continue
+                dados1 = resp1.json()
+            except Exception as e:
+                erros.append(f"UF={uf or 'BR'} mod={mod} -> {type(e).__name__}: {str(e)[:80]}")
+                continue
+            total_bruto += len(dados1.get("data", []))
+            total_pages = int(dados1.get("totalPages") or 1)
+            if total_pages == 1:
+                processar_lista_itens(dados1.get("data", []), hoje, resultados)
+            else:
+                pagina_min = max(1, total_pages - limite_paginas + 1)
+                for pag in range(total_pages, pagina_min - 1, -1):
+                    if pag == 1:
+                        processar_lista_itens(dados1.get("data", []), hoje, resultados)
+                        continue
+                    params_pag = dict(params_init)
+                    params_pag["pagina"] = pag
+                    try:
+                        resp_p = requests.get(url_base, params=params_pag, headers=headers, timeout=25)
+                        if resp_p.status_code == 200:
+                            lote = resp_p.json().get("data", [])
+                            total_bruto += len(lote)
+                            processar_lista_itens(lote, hoje, resultados)
+                    except Exception:
+                        continue
+    df = pd.DataFrame(resultados)
+    if not df.empty:
+        df.drop_duplicates(subset=["UASG", "Nº/Ano", "Modalidade"], inplace=True)
+        df.sort_values(by="SortDisputa", ascending=True, inplace=True)
+    return df, erros, total_bruto
+
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_itens(cnpj, ano, sequencial):
+    url = f"https://pncp.gov.br/api/pncp/v1/orgaos/{cnpj}/compras/{ano}/{sequencial}/itens"
+    lista = []
+    pagina = 1
+    while pagina <= 10:
+        try:
+            resp = requests.get(url, params={"pagina": pagina, "tamanhoPagina": 50}, headers={"Accept": "application/json"}, timeout=15)
+            if resp.status_code != 200:
+                break
+            dados = resp.json()
+            if not dados:
+                break
+            for it in dados:
+                qtd = it.get("quantidade") or 0
+                v_unit = float(it.get("valorUnitarioEstimado") or 0.0)
+                v_tot = float(it.get("valorTotal") or (qtd * v_unit))
+                lista.append({"Item": it.get("numeroItem"), "Descrição": it.get("descricao") or "", "Qtd": qtd, "Unid.": it.get("unidadeMedida") or "", "Valor Unit. Est. (R$)": v_unit, "Valor Total Est. (R$)": v_tot})
+            if len(dados) < 50:
+                break
+            pagina += 1
+        except Exception:
+            break
+    return pd.DataFrame(lista)
+
+def fmt_data(iso_str):
+    if not iso_str:
+        return "Conforme Edital"
+    try:
+        return datetime.fromisoformat(iso_str[:19]).strftime("%d/%m/%Y %H:%M")
+    except Exception:
+        return iso_str
+
+def fmt_moeda(val):
+    if not val or val <= 0:
+        return "Sigiloso / Não informado"
+    return f"R$ {val:,.2f}".replace(",", "X").replace(".", ",").replace("X", ".")
+
+if buscar_btn:
+    if not modalidades_nomes:
+        st.warning("Selecione ao menos uma modalidade.")
+    else:
+        codigos = [MODALIDADES_MAP[m] for m in modalidades_nomes]
+        with st.spinner("Buscando as publicações mais recentes do Compras.gov.br..."):
+            df_res, erros_res, bruto_res = carregar_oportunidades(ufs_selecionadas, codigos, dias_janela, max_paginas)
+            st.session_state["oportunidades_app"] = df_res
+            st.session_state["diag_erros"] = erros_res
+            st.session_state["diag_bruto"] = bruto_res
+
+if "diag_erros" in st.session_state and st.session_state["diag_erros"]:
+    st.warning("Diagnóstico PNCP: " + " | ".join(st.session_state["diag_erros"][:5]))
+if "diag_bruto" in st.session_state:
+    st.caption(f"Diagnóstico: {st.session_state['diag_bruto']} registro(s) bruto(s) retornado(s) pelo PNCP.")
+
+if "oportunidades_app" in st.session_state:
+    df = st.session_state["oportunidades_app"]
+    fila_atual = obter_fila_supabase()
+    if df.empty:
+        st.info("Nenhuma oportunidade ativa encontrada.")
+    else:
+        col_f1, col_f2 = st.columns([3, 1])
+        with col_f1:
+            palavra = st.text_input("Filtrar por palavra-chave:", placeholder="Ex: notebook, impressora, nobreak...")
