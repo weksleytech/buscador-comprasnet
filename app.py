@@ -277,3 +277,73 @@ if "oportunidades_app" in st.session_state:
         col_f1, col_f2 = st.columns([3, 1])
         with col_f1:
             palavra = st.text_input("Filtrar por palavra-chave:", placeholder="Ex: notebook, impressora, nobreak...")
+        with col_f2:
+            municipios = sorted(df["Município"].dropna().unique().tolist())
+            mun_sel = st.multiselect("Município:", options=municipios)
+
+        df_view = df.copy()
+        if excluir_srp:
+            df_view = df_view[~df_view["SRP"]]
+        if palavra.strip():
+            termos = [t.strip().lower() for t in palavra.split(",") if t.strip()]
+            padrao = "|".join(termos)
+            df_view = df_view[df_view["Objeto"].str.lower().str.contains(padrao, na=False) | df_view["Órgão"].str.lower().str.contains(padrao, na=False)]
+        if mun_sel:
+            df_view = df_view[df_view["Município"].isin(mun_sel)]
+
+        st.caption(f"{len(df_view)} oportunidade(s) — ordenadas por Início da Disputa (Data + Hora)")
+        por_pag = 15
+        total_pags = max(1, (len(df_view) - 1) // por_pag + 1)
+        pag = st.number_input(f"Página (1 a {total_pags}):", min_value=1, max_value=total_pags, value=1) if len(df_view) > por_pag else 1
+        fatia = df_view.iloc[(pag - 1) * por_pag : pag * por_pag]
+
+        for idx, row in fatia.iterrows():
+            badge_cls = "app-badge-futura" if row["Status"] == "Aguardando Abertura" else "app-badge-aberta"
+            tag_srp = '<span class="app-badge-srp">SRP</span>' if row["SRP"] else ""
+            chave_proc = f"{row['CNPJ']}_{row['Ano']}_{row['Sequencial']}"
+            status_fila = fila_atual.get(chave_proc)
+
+            st.markdown(f"""
+            <div class="app-card">
+                <div class="app-top">
+                    <span class="app-mod">{row['Modalidade']} Nº {row['Nº/Ano']} {tag_srp}</span>
+                    <span class="{badge_cls}">{row['Status']}</span>
+                </div>
+                <div class="app-orgao">{row['Órgão']}</div>
+                <div class="app-uasg">UASG {row['UASG']} • {row['Unidade']} • {row['Município']}/{row['UF']}</div>
+                <div class="app-objeto">{row['Objeto']}</div>
+                <div class="app-footer">
+                    <span class="disputa-destaque">⏰ Disputa: {fmt_data(row['Sessao'])}</span>
+                    <span><b>Propostas:</b> {fmt_data(row['Abertura'])}</span>
+                    <span><b>Valor:</b> {fmt_moeda(row['Valor Estimado'])}</span>
+                </div>
+            </div>
+            """, unsafe_allow_html=True)
+
+            c1, c2 = st.columns([2, 1])
+            with c1:
+                if status_fila == "BAIXADO":
+                    st.success("✅ Já baixado e organizado no notebook.")
+                elif status_fila == "PENDENTE":
+                    if st.button(f"🟡 Na fila do notebook (Toque para remover)", key=f"rem_{chave_proc}"):
+                        remover_da_fila(chave_proc)
+                        st.rerun()
+                else:
+                    if st.button(f"📥 Marcar para baixar no notebook", key=f"add_{chave_proc}"):
+                        ok, erro_msg = enviar_para_fila(row)
+                        if ok:
+                            st.toast("Enviado para a fila do notebook!")
+                            st.rerun()
+                        else:
+                            st.error(f"Erro ao enviar para o Supabase: {erro_msg}")
+            with c2:
+                st.markdown(f"<div style='text-align:right; padding-top:8px;'><a href='{row['Link PNCP']}' target='_blank'>🔗 Abrir no PNCP</a></div>", unsafe_allow_html=True)
+
+            with st.expander(f"Itens da Compra ({row['Modalidade']} {row['Nº/Ano']})"):
+                df_itens = carregar_itens(row["CNPJ"], row["Ano"], row["Sequencial"])
+                if df_itens.empty:
+                    st.caption("Itens indisponíveis na consulta rápida.")
+                else:
+                    st.dataframe(df_itens, use_container_width=True, hide_index=True, column_config={"Valor Unit. Est. (R$)": st.column_config.NumberColumn(format="R$ %.2f"), "Valor Total Est. (R$)": st.column_config.NumberColumn(format="R$ %.2f")})
+else:
+    st.info("Selecione a UF e clique em **Atualizar Oportunidades** na barra lateral.")
