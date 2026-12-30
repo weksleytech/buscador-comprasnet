@@ -1,4 +1,5 @@
 from datetime import datetime, timedelta
+import re
 import pandas as pd
 import requests
 import streamlit as st
@@ -11,6 +12,68 @@ st.set_page_config(
 
 SUPABASE_URL = st.secrets.get("SUPABASE_URL", "").rstrip("/")
 SUPABASE_KEY = st.secrets.get("SUPABASE_KEY", "")
+
+# --- REGRAS DE FILTRO DE NICHO E BLOQUEIO (VENDA vs SERVIÇO/LOCAÇÃO) ---
+TERMOS_EXCLUIR = [
+    r"\bprestacao de servico", r"\bprestação de serviço",
+    r"\bservicos de\b", r"\bserviços de\b",
+    r"\bservico de\b", r"\bserviço de\b",
+    r"\blocacao\b", r"\blocação\b",
+    r"\baluguel\b", r"\barrendamento\b",
+    r"\boutsourcing\b", r"\bcomodato\b",
+    r"\bmanutencao preventiva\b", r"\bmanutenção preventiva\b",
+    r"\bmanutencao corretiva\b", r"\bmanutenção corretiva\b",
+    r"\bmanutencao de\b", r"\bmanutenção de\b",
+    r"\bassistencia tecnica\b", r"\bassistência técnica\b",
+    r"\bsuporte tecnico\b", r"\bsuporte técnico\b",
+    r"\bconsultoria\b", r"\bassessoria\b",
+    r"\bhospedagem\b", r"\blink de internet\b", r"\bprovimento de internet\b",
+    r"\blicenciamento de software\b", r"\bassinatura de software\b", r"\bsaas\b",
+    r"\btreinamento\b", r"\bcapacitacao\b", r"\bcapacitação\b",
+    r"\bobra\b", r"\breforma\b", r"\bconstrucao\b", r"\bconstrução\b",
+    r"\blimpeza\b", r"\bvigilancia\b", r"\bvigilância\b",
+    r"\btransporte\b", r"\bfrete\b", r"\bcatering\b", r"\bbuffet\b",
+]
+
+NICHOS_KEYWORDS = {
+    "Informática em geral": [
+        "informatica", "informática", "computador", "desktop", "notebook", "laptop",
+        "workstation", "servidor", "monitor", "teclado", "mouse", "impressora",
+        "multifuncional", "scanner", "nobreak", "no-break", "estabilizador",
+        "placa-mae", "placa mãe", "placa mae", "memoria ram", "memória ram",
+        "ssd", "disco rigido", "disco rígido", "hd externo", "processador",
+        "placa de video", "placa de vídeo", "gpu", "pendrive", "pen drive",
+        "cartao de memoria", "cartão de memória", "microsd", "sdhc", "sdxc",
+        "toner", "cartucho", "periferico", "periférico", "suprimento",
+        "processamento de dados", "tecnologia da informacao", "tecnologia da informação",
+        "equipamento de ti", "equipamentos de ti", "hardware", "all in one",
+        "chromebook", "tablet", "cabo hdmi", "cabo usb", "cabo vga", "adaptador",
+        "fonte atx", "gabinete", "estacao de trabalho", "estação de trabalho",
+    ],
+    "Network / Redes": [
+        "network", "rede de computadores", "redes", "roteador", "router", "switch",
+        "access point", "ponto de acesso", "wi-fi", "wifi", "wireless",
+        "fibra optica", "fibra óptica", "patch panel", "patch cord",
+        "cabo de rede", "cabo utp", "utp", "cat6", "cat5e", "cat6a", "rj45", "rj-45",
+        "rack", "dio", "transceiver", "sfp", "conversor de midia", "conversor de mídia",
+        "modem", "firewall", "antena", "telecomunicacoes", "telecomunicações",
+        "conectividade", "poe", "ethernet", "lan", "cabeamento estruturado",
+        "alicate de crimpar", "testador de cabo", "conector", "keystones",
+    ],
+    "Câmeras / Vídeo / CFTV": [
+        "camera", "câmera", "filmadora", "webcam", "cftv", "dvr", "nvr",
+        "lente", "tripe", "tripé", "gimbal", "estabilizador de camera",
+        "videomonitoramento", "video monitoramento", "monitoramento eletronico",
+        "monitoramento eletrônico", "fotografica", "fotográfica", "dslr", "mirrorless",
+        "cartao sd", "cartão sd", "iluminador", "led de estudio", "microfone",
+        "gravador de video", "captura de video", "captura de vídeo", "sony", "canon", "nikon",
+    ],
+    "Drones": [
+        "drone", "drones", "vant", "rpa", "aeronave remotamente pilotada",
+        "quadricoptero", "quadricóptero", "dji", "helice drone", "hélice drone",
+        "bateria drone", "controle remoto drone",
+    ],
+}
 
 def supabase_headers():
     return {
@@ -73,6 +136,19 @@ def remover_da_fila(chave_proc):
     )
     return r.status_code in (200, 204)
 
+def eh_servico_ou_locacao(objeto_txt):
+    obj = (objeto_txt or "").lower()
+    return any(re.search(pad, obj) for pad in TERMOS_EXCLUIR)
+
+def identificar_nichos(objeto_txt, nichos_ativos):
+    obj = (objeto_txt or "").lower()
+    encontrados = []
+    for nicho in nichos_ativos:
+        kws = NICHOS_KEYWORDS.get(nicho, [])
+        if any(k in obj for k in kws):
+            encontrados.append(nicho)
+    return encontrados
+
 st.markdown("""
 <style>
 .block-container { padding-top: 3.5rem; padding-left: 1.2rem; padding-right: 1.2rem; max-width: 100%; }
@@ -82,6 +158,7 @@ st.markdown("""
 .app-badge-aberta { background-color: #dcfce7; color: #166534; padding: 3px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; }
 .app-badge-futura { background-color: #dbeafe; color: #1e40af; padding: 3px 10px; border-radius: 12px; font-size: 0.75rem; font-weight: 700; }
 .app-badge-srp { background-color: #fef3c7; color: #92400e; padding: 2px 8px; border-radius: 12px; font-size: 0.72rem; font-weight: 700; margin-left: 6px; }
+.app-badge-nicho { background-color: #ede9fe; color: #5b21b6; padding: 2px 8px; border-radius: 12px; font-size: 0.72rem; font-weight: 700; margin-left: 6px; }
 .app-orgao { font-size: 0.94rem; font-weight: 700; color: #111827; margin-bottom: 2px; }
 .app-uasg { font-size: 0.82rem; color: #4b5563; margin-bottom: 8px; }
 .app-objeto { font-size: 0.88rem; color: #1f2937; line-height: 1.4; margin-bottom: 10px; border-top: 1px solid #f3f4f6; padding-top: 8px; }
@@ -111,8 +188,19 @@ modalidades_nomes = st.sidebar.multiselect(
     default=["Pregão Eletrônico", "Dispensa Eletrônica"]
 )
 
+st.sidebar.markdown("---")
+st.sidebar.subheader("Filtro Comercial e Nicho")
+somente_venda = st.sidebar.checkbox("🛒 Somente Venda / Aquisição (exclui Serviços e Locação)", value=True)
+nichos_selecionados = st.sidebar.multiselect(
+    "Nichos de interesse:",
+    options=list(NICHOS_KEYWORDS.keys()),
+    default=list(NICHOS_KEYWORDS.keys())
+)
+aplicar_nicho = st.sidebar.checkbox("Filtrar apenas oportunidades do meu nicho", value=True)
+
+st.sidebar.markdown("---")
 somente_comprasnet = st.sidebar.checkbox("Apenas Compras.gov.br / Comprasnet", value=True)
-excluir_srp = st.sidebar.checkbox("🚫 Excluir Registro de Preços (SRP) — Somente Aquisição", value=False)
+excluir_srp = st.sidebar.checkbox("🚫 Excluir Registro de Preços (SRP)", value=False)
 dias_futuros = st.sidebar.slider("Disputas abertas nos próximos (dias):", min_value=7, max_value=90, value=45)
 max_paginas = st.sidebar.number_input("Máximo de páginas por consulta:", min_value=1, max_value=60, value=25)
 buscar_btn = st.sidebar.button("Atualizar Oportunidades", type="primary", use_container_width=True)
@@ -186,7 +274,6 @@ def processar_lista_itens(itens, hoje, resultados, filtrar_comprasnet=True):
 
 def carregar_oportunidades(ufs, codigos_modalidade, dias_a_frente, limite_paginas, filtrar_comprasnet):
     hoje = datetime.now()
-    # Endpoint de PROPOSTAS ABERTAS (espelha melhor o app Compras.gov.br)
     url_base = "https://pncp.gov.br/api/consulta/v1/contratacoes/proposta"
     data_fim = (hoje + timedelta(days=dias_a_frente)).strftime("%Y%m%d")
     headers = {
@@ -287,7 +374,7 @@ if buscar_btn:
         st.warning("Selecione ao menos uma modalidade.")
     else:
         codigos = [MODALIDADES_MAP[m] for m in modalidades_nomes]
-        with st.spinner("Buscando TODAS as propostas abertas no Compras.gov.br / PNCP..."):
+        with st.spinner("Buscando propostas abertas no Compras.gov.br / PNCP..."):
             df_res, erros_res, bruto_res = carregar_oportunidades(
                 ufs_selecionadas, codigos, dias_futuros, max_paginas, somente_comprasnet
             )
@@ -308,7 +395,7 @@ if "oportunidades_app" in st.session_state:
     else:
         col_f1, col_f2 = st.columns([3, 1])
         with col_f1:
-            palavra = st.text_input("Filtrar por palavra-chave:", placeholder="Ex: notebook, impressora, nobreak...")
+            palavra = st.text_input("Refinar por palavra-chave extra:", placeholder="Ex: lenovo, nobreak, switch, dji...")
         with col_f2:
             municipios = sorted(df["Município"].dropna().unique().tolist())
             mun_sel = st.multiselect("Município:", options=municipios)
@@ -316,9 +403,16 @@ if "oportunidades_app" in st.session_state:
         df_view = df.copy()
         if excluir_srp:
             df_view = df_view[~df_view["SRP"]]
+        if somente_venda:
+            df_view = df_view[~df_view["Objeto"].apply(eh_servico_ou_locacao)]
+        if aplicar_nicho and nichos_selecionados:
+            df_view["Nichos"] = df_view["Objeto"].apply(lambda x: identificar_nichos(x, nichos_selecionados))
+            df_view = df_view[df_view["Nichos"].apply(len) > 0]
+        else:
+            df_view["Nichos"] = df_view["Objeto"].apply(lambda x: identificar_nichos(x, list(NICHOS_KEYWORDS.keys())))
         if palavra.strip():
             termos = [t.strip().lower() for t in palavra.split(",") if t.strip()]
-            padrao = "|".join(termos)
+            padrao = "|".join(re.escape(t) for t in termos)
             df_view = df_view[
                 df_view["Objeto"].str.lower().str.contains(padrao, na=False)
                 | df_view["Órgão"].str.lower().str.contains(padrao, na=False)
@@ -326,7 +420,7 @@ if "oportunidades_app" in st.session_state:
         if mun_sel:
             df_view = df_view[df_view["Município"].isin(mun_sel)]
 
-        st.caption(f"{len(df_view)} oportunidade(s) — ordenadas por Início da Disputa (Data + Hora)")
+        st.caption(f"{len(df_view)} oportunidade(s) filtrada(s) — ordenadas por Início da Disputa (Data + Hora)")
         por_pag = 15
         total_pags = max(1, (len(df_view) - 1) // por_pag + 1)
         pag = st.number_input(f"Página (1 a {total_pags}):", min_value=1, max_value=total_pags, value=1) if len(df_view) > por_pag else 1
@@ -335,13 +429,14 @@ if "oportunidades_app" in st.session_state:
         for idx, row in fatia.iterrows():
             badge_cls = "app-badge-futura" if row["Status"] == "Aguardando Abertura" else "app-badge-aberta"
             tag_srp = '<span class="app-badge-srp">SRP</span>' if row["SRP"] else ""
+            tags_nicho = "".join(f'<span class="app-badge-nicho">{n}</span>' for n in (row["Nichos"] or []))
             chave_proc = f"{row['CNPJ']}_{row['Ano']}_{row['Sequencial']}"
             status_fila = fila_atual.get(chave_proc)
 
             st.markdown(f"""
             <div class="app-card">
                 <div class="app-top">
-                    <span class="app-mod">{row['Modalidade']} Nº {row['Nº/Ano']} {tag_srp}</span>
+                    <span class="app-mod">{row['Modalidade']} Nº {row['Nº/Ano']} {tag_srp} {tags_nicho}</span>
                     <span class="{badge_cls}">{row['Status']}</span>
                 </div>
                 <div class="app-orgao">{row['Órgão']}</div>
